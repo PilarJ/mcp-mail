@@ -138,28 +138,48 @@ def parse_internaldate(meta: bytes) -> float | None:
         return None
 
 
+def _hang_up(mailbox: MailBox | None) -> None:
+    """Close the socket whatever happened. A failed login or logout never reaches `with` cleanup."""
+    if mailbox is None:
+        return
+    try:
+        mailbox.client.shutdown()
+    except Exception:  # already closed, or the peer is gone: nothing left to release
+        pass
+
+
 class ImapClient:
     def __init__(self, settings: Settings) -> None:
         self._s = settings
 
-    def _run(self, fn: Callable[[MailBox], Any], folder: str = "INBOX") -> Any:
+    def _run(
+        self, fn: Callable[[MailBox], Any], folder: str | None = "INBOX", timeout: float | None = None
+    ) -> Any:
+        """Open, log in, run fn, log out. folder=None skips SELECT; timeout bounds connect and every read."""
         failure: MailError
+        mailbox: MailBox | None = None
         try:
-            with MailBox(
-                self._s.imap_host, port=self._s.imap_port, ssl_context=client_context()
-            ).login(self._s.imap_user, self._s.imap_pass, initial_folder=folder) as mailbox:
+            options: dict[str, Any] = {} if timeout is None else {"timeout": timeout}
+            mailbox = MailBox(
+                self._s.imap_host, port=self._s.imap_port, ssl_context=client_context(), **options
+            )
+            with mailbox.login(self._s.imap_user, self._s.imap_pass, initial_folder=folder):
                 return fn(mailbox)
         except MailError:
             raise  # ours already: its text was written here, not by a server
         except Exception as exc:
             failure = imap_failure(exc)
             logger.warning("IMAP operation failed (%s)", failure.source)
+        finally:
+            _hang_up(mailbox)
         # Raised here, outside the except block, on purpose: the raw exception is neither the
         # cause nor the context, so no traceback printer further up can show what the server said.
         raise failure
 
-    async def run(self, fn: Callable[[MailBox], Any], folder: str = "INBOX") -> Any:
-        return await anyio.to_thread.run_sync(lambda: self._run(fn, folder))
+    async def run(
+        self, fn: Callable[[MailBox], Any], folder: str | None = "INBOX", timeout: float | None = None
+    ) -> Any:
+        return await anyio.to_thread.run_sync(lambda: self._run(fn, folder, timeout))
 
     # ---------- reads ----------
 
