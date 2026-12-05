@@ -82,6 +82,10 @@ class Settings(BaseSettings):
     # result says so with truncated and the full length.
     max_attachment_text_chars: int = Field(default=200_000, ge=1, alias="MAX_ATTACHMENT_TEXT_CHARS")
 
+    # Shared secret for GET /health/auth (header X-Health-Token). Unset: the endpoint
+    # answers 503 auth_error, it is never open.
+    health_token: str | None = Field(default=None, alias="HEALTH_TOKEN")
+
     data_dir: Path = Field(default=Path("/data"), alias="DATA_DIR")
     host: str = Field(default="0.0.0.0", alias="HOST")
     port: int = Field(default=8000, alias="PORT")
@@ -91,7 +95,7 @@ class Settings(BaseSettings):
     def _strip_slash(cls, v: str) -> str:
         return v.rstrip("/")
 
-    @field_validator("send_max_per_hour", "send_max_per_day", mode="before")
+    @field_validator("send_max_per_hour", "send_max_per_day", "health_token", mode="before")
     @classmethod
     def _empty_is_unset(cls, v):
         return None if isinstance(v, str) and not v.strip() else v
