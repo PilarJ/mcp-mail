@@ -86,6 +86,12 @@ class Settings(BaseSettings):
     host: str = Field(default="0.0.0.0", alias="HOST")
     port: int = Field(default=8000, alias="PORT")
 
+    # --- Error reporting, off unless a DSN and a deployed environment are set. ---
+    sentry_dsn: str = Field(default="", alias="SENTRY_DSN")
+    sentry_environment: str = Field(default="", alias="SENTRY_ENVIRONMENT")
+    sentry_release: str = Field(default="", alias="SENTRY_RELEASE")
+    sentry_instance: str = Field(default="", alias="SENTRY_INSTANCE")
+
     @field_validator("base_url")
     @classmethod
     def _strip_slash(cls, v: str) -> str:

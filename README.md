@@ -282,6 +282,30 @@ Note the `/mcp` suffix; the bare domain is not the endpoint.
 | `MAX_ATTACHMENT_TEXT_CHARS` | Most text `mail_get_attachment` returns from one attachment; default 200000, longer text is cut with `truncated: true` |
 | `DATA_DIR` | Where the sent-mail audit log and the approval state live |
 
+## Error reporting
+
+Optional. With `SENTRY_DSN` empty (the default) the SDK is never started. Errors are
+sent only when `SENTRY_ENVIRONMENT` is also `prod` or `testing`.
+
+An event holds the exception type, the stack (function, line, and the file path below
+its package root; files elsewhere are not named), this server's own
+log template without its arguments, the release, the environment and `SENTRY_INSTANCE`.
+It never holds exception messages, mail, addresses, tool arguments or results, request
+data, local variables, breadcrumbs or the host name. No traces, profiles or sessions
+are sent, and the same error goes out at most 10 times an hour per process, for at most
+100 different errors at once.
+
+To deploy:
+
+1. Build with `--build-arg GIT_SHA="$(git rev-parse HEAD)"` so events carry the commit.
+2. Put `SENTRY_DSN`, `SENTRY_ENVIRONMENT` and a non-personal `SENTRY_INSTANCE` in each
+   instance's environment.
+3. On `testing`, send one test event and look it up in Sentry:
+
+   ```bash
+   docker exec <container> python -c 'import logging; from mail_mcp import telemetry; from mail_mcp.settings import load_settings; assert telemetry.init(load_settings()); logging.getLogger("mail_mcp.telemetry").error("Sentry test event")'
+   ```
+
 ## Notes
 
 IMAP and SMTP are synchronous and IMAP connections go stale when idle, so each
