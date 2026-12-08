@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import sysconfig
+from pathlib import Path
 
 import pytest
 import sentry_sdk
@@ -70,6 +72,11 @@ def log_failure(logger_name: str = "mail_mcp.test") -> None:
         {"SENTRY_ENVIRONMENT": "local"},
         {"SENTRY_ENVIRONMENT": "ci"},
         {"SENTRY_DSN": "not a dsn"},
+        # urlsplit raises a plain ValueError for these, not BadDsn.
+        {"SENTRY_DSN": "https://key@[sentry.invalid/1"},
+        {"SENTRY_DSN": "https://key@sentry.invalid:port/1"},
+        {"SENTRY_DSN": "https://key@sentry.invalid:99999/1"},
+        {"SENTRY_DSN": "https://key@sentry\u2100.invalid/1"},
     ],
 )
 def test_stays_off_without_dsn_and_a_deployed_environment(tmp_path, capture, overrides):
@@ -124,6 +131,7 @@ def test_sample_event_is_stripped_of_personal_data_and_secrets():
                                 "vars": {"password": password},
                                 "context_line": token,
                                 "abs_path": f"/home/{address}/x.py",
+                                "filename": "/Users/local-user-name/x.py",
                             }
                         ]
                     },
@@ -135,7 +143,7 @@ def test_sample_event_is_stripped_of_personal_data_and_secrets():
     clean = telemetry.scrub_event(event)
 
     dumped = json.dumps(clean)
-    for secret in (*SECRETS, "private-host", "Authorization", "Cookie"):
+    for secret in (*SECRETS, "private-host", "local-user-name", "Authorization", "Cookie"):
         assert secret not in dumped
     assert clean["release"] == SHA
     assert "tags" not in clean
@@ -143,6 +151,100 @@ def test_sample_event_is_stripped_of_personal_data_and_secrets():
     assert clean["exception"]["values"][0]["stacktrace"]["frames"] == [
         {"function": "fail", "lineno": 3}
     ]
+
+
+PACKAGE_ROOT = Path(telemetry.__file__).parent.parent
+HOME = "/Users/local-user-name"
+
+
+def frame_filename(**frame) -> str | None:
+    event = {"exception": {"values": [{"type": "E", "stacktrace": {"frames": [frame]}}]}}
+    [clean] = telemetry.scrub_event(event)["exception"]["values"][0]["stacktrace"]["frames"]
+    return clean.get("filename")
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [
+        {"filename": f"{HOME}/x.py", "abs_path": f"{HOME}/x.py"},
+        # The SDK strips the leading slash when the file is outside its package.
+        {"filename": f"{HOME[1:]}/x.py", "abs_path": f"{HOME}/x.py"},
+        {"filename": f"{HOME}/x.py"},
+        {"filename": "x.py", "abs_path": "x.py"},
+        {"filename": "x.py", "abs_path": f"{PACKAGE_ROOT}/../..{HOME}/x.py"},
+        {"filename": "x.py", "abs_path": f"{PACKAGE_ROOT}-local-user-name/x.py"},
+        {"filename": f"{HOME}/x.py", "abs_path": None},
+    ],
+)
+def test_filename_outside_a_trusted_package_root_is_not_sent(frame):
+    assert frame_filename(**frame) is None
+
+
+@pytest.mark.parametrize(
+    "root, relative",
+    [
+        (PACKAGE_ROOT, "mail_mcp/server.py"),
+        (Path(sysconfig.get_path("stdlib")), "logging/__init__.py"),
+        (Path(sysconfig.get_path("purelib")), "starlette/requests.py"),
+    ],
+)
+def test_filename_is_rebuilt_relative_to_its_package_root(root, relative):
+    assert frame_filename(filename=f"{HOME}/x.py", abs_path=str(root / relative)) == relative
+
+
+@pytest.mark.parametrize("module", ["__main__", "namespace.plugin", "mail_mcp.plugin", None])
+def test_real_sdk_does_not_send_local_source_paths(tmp_path, capture, module):
+    telemetry.init(configured(tmp_path), transport=capture)
+    namespace = {} if module is None else {"__name__": module}
+    exec(compile("def boom():\n    raise RuntimeError", f"{HOME}/plugin.py", "exec"), namespace)
+    try:
+        namespace["boom"]()
+    except RuntimeError:
+        logging.getLogger("mail_mcp.test").exception("Plugin failed")
+
+    [event] = capture.sent
+    assert "local-user-name" not in json.dumps(event)
+
+
+def test_failing_sdk_setup_leaves_the_server_running(tmp_path, monkeypatch, caplog):
+    # The real transport parses the proxy URL from the environment.
+    monkeypatch.setenv("HTTPS_PROXY", "http://[local-user-name")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+
+    assert telemetry.init(configured(tmp_path)) is False
+    assert "Sentry is off" in caplog.text
+    assert "local-user-name" not in caplog.text
+    assert not sentry_sdk.get_client().is_active()
+
+
+def test_expired_rate_limit_keys_are_removed(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(telemetry.time, "monotonic", lambda: now[0])
+    limit = telemetry._HourlyLimit()
+    for number in range(5):
+        assert limit.allow((number,))
+    now[0] += 1800
+    assert limit.allow((0,))
+
+    now[0] += 1801
+    assert limit.allow(("new",))
+    assert set(limit._sent) == {(0,), ("new",)}
+
+
+def test_active_rate_limit_keys_are_bounded(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(telemetry.time, "monotonic", lambda: now[0])
+    limit = telemetry._HourlyLimit()
+    allowed = [limit.allow((number,)) for number in range(telemetry.MAX_KEYS + 50)]
+
+    assert sum(allowed) == telemetry.MAX_KEYS
+    assert len(limit._sent) == telemetry.MAX_KEYS
+    # A full table neither forgets a known error nor lifts its limit.
+    assert sum(limit.allow((0,)) for _ in range(20)) == telemetry.MAX_PER_HOUR - 1
+
+    now[0] += 3601
+    assert limit.allow(("new",))
 
 
 def test_breadcrumbs_are_dropped():

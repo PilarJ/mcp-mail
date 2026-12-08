@@ -8,10 +8,13 @@ request, user, local variables, breadcrumbs, host name) never leaves.
 from __future__ import annotations
 
 import logging
+import os
 import re
+import sysconfig
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
+from pathlib import Path
 from typing import Any
 
 import sentry_sdk
@@ -26,12 +29,19 @@ logger = logging.getLogger(__name__)
 
 ENVIRONMENTS = ("prod", "testing")
 MAX_PER_HOUR = 10
+MAX_KEYS = 100
 HOUR = 3600
 # A client going away mid-request is not a fault of the server.
 IGNORED_ERRORS = ["starlette.requests.ClientDisconnect", "anyio.ClosedResourceError"]
 
 _EVENT_KEYS = ("event_id", "timestamp", "platform", "level", "logger", "release", "environment", "sdk")
-_FRAME_KEYS = ("filename", "module", "function", "lineno", "colno", "in_app")
+# No path field here: "filename" is rebuilt by _relative_filename.
+_FRAME_KEYS = ("module", "function", "lineno", "colno", "in_app")
+# Where installed code lives: this package, the standard library, dependencies.
+_PACKAGE_ROOTS = (
+    Path(__file__).parent.parent,
+    *(Path(sysconfig.get_path(name)) for name in ("stdlib", "platstdlib", "purelib", "platlib")),
+)
 _EMAIL = re.compile(r"[^\s<>()\"',;:=]+@[^\s<>()\"',;:=]+")
 _SECRET = re.compile(
     r"(?i)(authorization|cookie|passw(?:or)?d|pass|token|secret|key)(\s*[=:]\s*|\s+is\s+)[^\n]+"
@@ -42,13 +52,30 @@ def _scrub_text(text: str) -> str:
     return _SECRET.sub(r"\1\2[removed]", _EMAIL.sub("[email]", text))
 
 
+def _relative_filename(abs_path: Any) -> str | None:
+    """The path below a package root, or None: any other may name a local user.
+
+    The SDK's own "filename" is not used, it falls back to the absolute path.
+    """
+    if not isinstance(abs_path, str):
+        return None
+    path = Path(os.path.normpath(abs_path))
+    # The longest root wins: site-packages usually sits inside the stdlib.
+    for root in sorted(_PACKAGE_ROOTS, key=lambda root: len(root.parts), reverse=True):
+        if path.is_relative_to(root):
+            return path.relative_to(root).as_posix()
+    return None
+
+
+def _frame(frame: dict[str, Any]) -> dict[str, Any]:
+    clean = {key: frame[key] for key in _FRAME_KEYS if key in frame}
+    if filename := _relative_filename(frame.get("abs_path")):
+        clean["filename"] = filename
+    return clean
+
+
 def _frames(stacktrace: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "frames": [
-            {key: frame[key] for key in _FRAME_KEYS if key in frame}
-            for frame in stacktrace.get("frames", [])
-        ]
-    }
+    return {"frames": [_frame(frame) for frame in stacktrace.get("frames", [])]}
 
 
 def _exception(value: dict[str, Any]) -> dict[str, Any]:
@@ -93,22 +120,44 @@ def _fingerprint(event: dict[str, Any]) -> tuple:
 
 
 class _HourlyLimit:
-    """Lets the same error through at most MAX_PER_HOUR times in any hour."""
+    """Lets the same error through at most MAX_PER_HOUR times in any hour.
+
+    At most MAX_KEYS different errors are tracked; a further one is held back
+    until a tracked one has been quiet for an hour.
+    """
 
     def __init__(self) -> None:
-        self._sent: dict[tuple, deque[float]] = {}
+        # Ordered by the last time each error was let through.
+        self._sent: OrderedDict[tuple, deque[float]] = OrderedDict()
         self._lock = threading.Lock()
 
     def allow(self, key: tuple) -> bool:
         now = time.monotonic()
         with self._lock:
+            while self._sent and now - next(iter(self._sent.values()))[-1] >= HOUR:
+                self._sent.popitem(last=False)
+            if key not in self._sent and len(self._sent) >= MAX_KEYS:
+                return False
             times = self._sent.setdefault(key, deque())
             while times and now - times[0] >= HOUR:
                 times.popleft()
             if len(times) >= MAX_PER_HOUR:
                 return False
             times.append(now)
+            self._sent.move_to_end(key)
             return True
+
+
+def _start(dsn: str, **options: Any) -> bool:
+    try:
+        sentry_sdk.utils.Dsn(dsn)
+        sentry_sdk.init(dsn=dsn, **options)
+    except Exception as exc:
+        # Reporting is optional; a typo here or in a proxy URL must not take the
+        # mailbox down. The message can quote the value, so only the type.
+        logger.warning("Sentry is off: setup failed with %s", type(exc).__name__)
+        return False
+    return True
 
 
 def init(settings: Settings, transport: Any = None) -> bool:
@@ -119,13 +168,6 @@ def init(settings: Settings, transport: Any = None) -> bool:
         return False
     if environment not in ENVIRONMENTS:
         logger.warning("Sentry is off: SENTRY_ENVIRONMENT must be one of %s", ", ".join(ENVIRONMENTS))
-        return False
-
-    try:
-        sentry_sdk.utils.Dsn(dsn)
-    except sentry_sdk.utils.BadDsn:
-        # Reporting is optional; a typo here must not take the mailbox down.
-        logger.warning("Sentry is off: SENTRY_DSN is not a valid DSN")
         return False
 
     limit = _HourlyLimit()
@@ -142,8 +184,8 @@ def init(settings: Settings, transport: Any = None) -> bool:
         return clean
 
     release = settings.sentry_release.strip()
-    sentry_sdk.init(
-        dsn=dsn,
+    return _start(
+        dsn,
         environment=environment,
         release=release if re.fullmatch(r"[0-9a-f]{7,40}", release) else "",
         server_name="",
@@ -178,4 +220,3 @@ def init(settings: Settings, transport: Any = None) -> bool:
         send_client_reports=False,
         spotlight=False,
     )
-    return True

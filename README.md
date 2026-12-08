@@ -287,11 +287,13 @@ Note the `/mcp` suffix; the bare domain is not the endpoint.
 Optional. With `SENTRY_DSN` empty (the default) the SDK is never started. Errors are
 sent only when `SENTRY_ENVIRONMENT` is also `prod` or `testing`.
 
-An event holds the exception type, the stack (file, function, line), this server's own
+An event holds the exception type, the stack (function, line, and the file path below
+its package root; files elsewhere are not named), this server's own
 log template without its arguments, the release, the environment and `SENTRY_INSTANCE`.
 It never holds exception messages, mail, addresses, tool arguments or results, request
 data, local variables, breadcrumbs or the host name. No traces, profiles or sessions
-are sent, and the same error goes out at most 10 times an hour per process.
+are sent, and the same error goes out at most 10 times an hour per process, for at most
+100 different errors at once.
 
 To deploy:
 
