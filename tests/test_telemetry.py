@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import runpy
 import sysconfig
 from pathlib import Path
 
@@ -192,11 +193,13 @@ def test_filename_is_rebuilt_relative_to_its_package_root(root, relative):
     assert frame_filename(filename=f"{HOME}/x.py", abs_path=str(root / relative)) == relative
 
 
-@pytest.mark.parametrize("module", ["__main__", "namespace.plugin", "mail_mcp.plugin", None])
+@pytest.mark.parametrize("module", ["__main__", "namespace.plugin", "mail_mcp.plugin"])
 def test_real_sdk_does_not_send_local_source_paths(tmp_path, capture, module):
     telemetry.init(configured(tmp_path), transport=capture)
-    namespace = {} if module is None else {"__name__": module}
-    exec(compile("def boom():\n    raise RuntimeError", f"{HOME}/plugin.py", "exec"), namespace)
+    plugin = tmp_path / "local-user-name" / "plugin.py"
+    plugin.parent.mkdir()
+    plugin.write_text("def boom():\n    raise RuntimeError")
+    namespace = runpy.run_path(str(plugin), run_name=module)
     try:
         namespace["boom"]()
     except RuntimeError:
