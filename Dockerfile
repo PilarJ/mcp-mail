@@ -31,4 +31,10 @@ EXPOSE 8000
 
 USER app
 
+# The deployed commit, reported as the Sentry release:
+# docker build --build-arg GIT_SHA="$(git rev-parse HEAD)" ...
+# Declared last so a new commit does not invalidate the layers above.
+ARG GIT_SHA=""
+ENV SENTRY_RELEASE=$GIT_SHA
+
 CMD ["mail-mcp"]

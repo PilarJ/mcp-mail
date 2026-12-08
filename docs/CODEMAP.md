@@ -28,6 +28,7 @@ GitHub OAuth controls who can connect, and server-side recipient rules control w
 | Mailbox reads and updates | [`imap.py`](../src/mail_mcp/imap.py) for operations such as list, search, fetch and move. [`bodystructure.py`](../src/mail_mcp/bodystructure.py) handles the server's MIME structure metadata used by summary tools. |
 | Message and attachment output | [`render.py`](../src/mail_mcp/render.py) for message rendering and [`attachments.py`](../src/mail_mcp/attachments.py) for readable attachment extraction. |
 | Sending and transport | [`smtp.py`](../src/mail_mcp/smtp.py) for outbound mail and [`tls.py`](../src/mail_mcp/tls.py) for mail transport TLS. |
+| Error reporting | [`telemetry.py`](../src/mail_mcp/telemetry.py): opt-in Sentry setup, event scrubbing and the hourly limit. Started from `main()` in `server.py`. |
 | Send policy and approvals | [`guard.py`](../src/mail_mcp/guard.py) for outbound policy and [`approval.py`](../src/mail_mcp/approval.py) for the one-time approval path and its persisted state. |
 
 For regressions, look at tests named for the behavior. For example, `test_mark_seen_on_get.py` covers read flags, `test_readable_attachments.py` covers readable attachment output, `test_sent_copy_and_search.py` covers Sent copies and search, and `test_approval.py` covers approvals.
