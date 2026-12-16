@@ -9,7 +9,7 @@ from fastmcp.server.auth.providers.github import GitHubProvider
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, Response
 
-from . import approval, tools
+from . import approval, health, tools
 from .auth import GitHubAllowlistMiddleware
 from .settings import Settings, load_settings
 
@@ -73,6 +73,8 @@ def build_server(settings: Settings) -> FastMCP:
             "that full URL, including the <code>/mcp</code> suffix.</p></body>",
             status_code=404,
         )
+
+    mcp.custom_route("/health/auth", methods=["GET"])(health.make_handler(settings))
 
     return mcp
 

@@ -24,6 +24,7 @@ GitHub OAuth controls who can connect, and server-side recipient rules control w
 | Area | Start here |
 | --- | --- |
 | Configuration and login access | [`settings.py`](../src/mail_mcp/settings.py) for configuration, [`auth.py`](../src/mail_mcp/auth.py) and [`server.py`](../src/mail_mcp/server.py) for authentication and startup. |
+| Health check (`GET /health/auth`) | [`health.py`](../src/mail_mcp/health.py), registered in [`server.py`](../src/mail_mcp/server.py); tests in `tests/test_health_auth.py`. |
 | MCP tool inputs, results and registration | [`tools.py`](../src/mail_mcp/tools.py). Follow the relevant tool into the mail protocol or policy module when changing its behavior. |
 | Mailbox reads and updates | [`imap.py`](../src/mail_mcp/imap.py) for operations such as list, search, fetch and move. [`bodystructure.py`](../src/mail_mcp/bodystructure.py) handles the server's MIME structure metadata used by summary tools. |
 | Message and attachment output | [`render.py`](../src/mail_mcp/render.py) for message rendering and [`attachments.py`](../src/mail_mcp/attachments.py) for readable attachment extraction. |

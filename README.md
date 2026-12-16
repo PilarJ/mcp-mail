@@ -268,6 +268,7 @@ Note the `/mcp` suffix; the bare domain is not the endpoint.
 | `ALLOWED_GITHUB_LOGINS` | Who may connect; empty stops the server |
 | `JWT_SIGNING_KEY` | Stable key for client tokens; unset signs everyone out on restart |
 | `IMAP_*` / `SMTP_*` | Mailbox credentials |
+| `HEALTH_TOKEN` | Secret for `GET /health/auth` (see below); unset makes that endpoint answer 503 `auth_error` |
 | `FROM_NAME` | Display name on outgoing mail |
 | `ALLOWED_RECIPIENTS` | Addresses or `@domain` entries mail may be sent to; `*` permits anyone (no boundary left); empty disables sending |
 | `MARK_SEEN_ON_GET` | Whether `mail_get` marks the message read when the call does not pass `mark_seen`; default `true`, empty means the default, a value that is not a boolean stops the server |
@@ -304,3 +305,18 @@ use real TLS over loopback.
 ## Licence
 
 MIT
+
+## Health check: `GET /health/auth`
+
+For an external monitor. It logs in to IMAP with the configured account and logs out again (never a real mail operation) and reports whether that works.
+
+- Send the header `X-Health-Token` with the value of `HEALTH_TOKEN` (compared in constant time). Missing or wrong: `401`, empty body.
+- `HEALTH_TOKEN` unset or empty: `503` `auth_error`; the endpoint is never open.
+- `200` `{"status": "auth_ok"}`: the login works.
+- `503` `{"status": "auth_expired"}`: the mail server rejected the login (password changed or revoked).
+- `503` `{"status": "auth_error"}`: any other failure (server unreachable, TLS, timeout).
+- The body never contains tokens, account names or server error text. The result is cached for 60 seconds, so polling cannot hammer the mail server.
+
+```bash
+curl -H "X-Health-Token: $HEALTH_TOKEN" https://mcp-mail-info.example.com/health/auth
+```
