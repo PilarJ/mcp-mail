@@ -120,14 +120,15 @@ def test_event_arriving_twice_fails(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "leak",
     [
-        {"message": f"login failed for {EMAIL}"},
-        {"extra": {"password": PASSWORD}},
+        {"logentry": {"message": f"login failed for {EMAIL}"}},  # allowed field, caught by value
+        {"logentry": {"message": f"password is {PASSWORD}"}},
+        {"extra": {"password": PASSWORD}},  # field outside the allow-list
         {"logentry": {"message": "contact someone@example.org"}},  # not a listed value
         {"exception": {"values": [{"type": "E", "stacktrace": {"frames": [
             {"filename": "/home/runner/app.py"}]}}]}},
         {"server_name": "host"},
     ],
-    ids=["synthetic e-mail", "fake password", "other e-mail", "home path", "extra field"],
+    ids=["synthetic e-mail", "fake password", "extra field with password", "other e-mail", "home path", "extra field"],
 )
 def test_leaked_data_fails(tmp_path: Path, leak: dict) -> None:
     write_request(tmp_path, safe_event(**leak))
