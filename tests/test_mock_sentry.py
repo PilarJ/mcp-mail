@@ -6,7 +6,7 @@ import gzip
 import subprocess
 import sys
 import time
-import urllib.request
+import http.client
 from pathlib import Path
 
 SCRIPT = Path(__file__).parent.parent / "scripts" / "mock_sentry.py"
@@ -21,12 +21,13 @@ def test_stores_decompressed_and_raw_body(tmp_path: Path) -> None:
             time.sleep(0.1)
         port = (tmp_path / "port").read_text()
         payload = b'{"a":1}\n{"type":"event"}\n{"x":2}'
-        request = urllib.request.Request(
-            f"http://127.0.0.1:{port}/api/1/envelope/", data=gzip.compress(payload),
-            headers={"Content-Encoding": "gzip"}, method="POST",
+        connection = http.client.HTTPConnection("127.0.0.1", int(port), timeout=5)
+        connection.request(
+            "POST", "/api/1/envelope/", body=gzip.compress(payload),
+            headers={"Content-Encoding": "gzip"},
         )
-        with urllib.request.urlopen(request, timeout=5) as response:
-            assert response.status == 200
+        assert connection.getresponse().status == 200
+        connection.close()
         assert (tmp_path / "requests" / "0001.body").read_bytes() == payload
     finally:
         process.terminate()
