@@ -307,6 +307,11 @@ To deploy:
    docker exec <container> python -c 'import logging; from mail_mcp import telemetry; from mail_mcp.settings import load_settings; assert telemetry.init(load_settings()); logging.getLogger("mail_mcp.telemetry").error("Sentry test event")'
    ```
 
+CI proves the setup on every pull request (job `sentry-evidence`, scripts in `scripts/`,
+see [docs/CODEMAP.md](docs/CODEMAP.md)): the commit SHA reaches the Sentry release, an
+event sent to a local mock Sentry contains no synthetic e-mail address or secret, and the
+server keeps answering when the DSN is unreachable.
+
 ## Notes
 
 IMAP and SMTP are synchronous and IMAP connections go stale when idle, so each

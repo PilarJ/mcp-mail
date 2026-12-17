@@ -19,11 +19,57 @@ jobs:
           python-version: "3.15"
       - run: pip install -e ".[dev]"
       - run: pytest -v --tb=short
+      # Negative tests of the Sentry CI checks, with their output (-s): each wrong
+      # SHA, leaked e-mail address and failing MCP answer must give exit != 0.
+      - name: Negative tests of the Sentry checks (red output)
+        run: pytest -v -s --tb=short tests/test_ci_checks.py
 
   image-user:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - run: docker build -t mcp-mail:ci .
+      - run: docker build --build-arg GIT_SHA="${{ github.sha }}" -t mcp-mail:ci .
       - run: scripts/check-image-user.sh mcp-mail:ci
+
+  # Evidence for the Sentry reporting: release SHA, sanitised event, server
+  # answering with Sentry down. Synthetic values only, no real Sentry or mailbox.
+  sentry-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NAME_PREFIX: mcp-mail-ci-${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build image with GIT_SHA
+        run: docker build --build-arg GIT_SHA="${{ github.sha }}" -t mcp-mail:ci-sentry .
+      - name: Start mock Sentry
+        run: |
+          mkdir -p "$RUNNER_TEMP/mock-sentry"
+          nohup python3 scripts/mock_sentry.py "$RUNNER_TEMP/mock-sentry" \
+            > "$RUNNER_TEMP/mock-sentry.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/mock-sentry.pid"
+          for _ in $(seq 1 50); do
+            [ -s "$RUNNER_TEMP/mock-sentry/port" ] && exit 0
+            sleep 0.2
+          done
+          echo "mock Sentry did not start" >&2
+          exit 1
+      - name: "Check 1: release SHA reaches Sentry"
+        if: ${{ !cancelled() }}
+        run: scripts/check-release-sha.sh mcp-mail:ci-sentry "${{ github.sha }}" "$NAME_PREFIX-release"
+      - name: "Check 2: sanitised event against mock Sentry"
+        if: ${{ !cancelled() }}
+        run: scripts/check-sentry-event.sh mcp-mail:ci-sentry "${{ github.sha }}" "$NAME_PREFIX-event" "$RUNNER_TEMP/mock-sentry"
+      - name: "Check 3: server answers with Sentry unreachable"
+        if: ${{ !cancelled() }}
+        run: scripts/check-sentry-down.sh mcp-mail:ci-sentry "$NAME_PREFIX-down"
+      - name: Cleanup (exact container names, recorded mock PID)
+        if: ${{ always() }}
+        run: |
+          docker rm -f "$NAME_PREFIX-release" "$NAME_PREFIX-event" "$NAME_PREFIX-down" || true
+          if [ -s "$RUNNER_TEMP/mock-sentry.pid" ]; then
+            kill "$(cat "$RUNNER_TEMP/mock-sentry.pid")" || true
+          fi
+          cat "$RUNNER_TEMP/mock-sentry.log" || true
+          docker image rm mcp-mail:ci-sentry || true
