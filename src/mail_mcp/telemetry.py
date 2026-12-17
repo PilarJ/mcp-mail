@@ -132,8 +132,9 @@ class _HourlyLimit:
         self._lock = threading.Lock()
 
     def allow(self, key: tuple) -> bool:
-        now = time.monotonic()
         with self._lock:
+            # Read under the lock so timestamps stay in append order.
+            now = time.monotonic()
             while self._sent and now - next(iter(self._sent.values()))[-1] >= HOUR:
                 self._sent.popitem(last=False)
             if key not in self._sent and len(self._sent) >= MAX_KEYS:

@@ -6,6 +6,7 @@ import json
 import logging
 import runpy
 import sysconfig
+import threading
 from pathlib import Path
 
 import pytest
@@ -233,6 +234,43 @@ def test_expired_rate_limit_keys_are_removed(monkeypatch):
     now[0] += 1801
     assert limit.allow(("new",))
     assert set(limit._sent) == {(0,), ("new",)}
+
+
+class _ContendedLock:
+    """Lock stand-in: before the first acquire, another thread gets in and runs `rival`."""
+
+    def __init__(self, rival):
+        self._rival = rival
+        self._lock = threading.Lock()
+
+    def __enter__(self):
+        rival, self._rival = self._rival, None
+        if rival:
+            rival()
+        self._lock.acquire()
+
+    def __exit__(self, *exc):
+        self._lock.release()
+
+
+def test_rate_limit_clock_is_read_under_the_lock(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(telemetry.time, "monotonic", lambda: now[0])
+    limit = telemetry._HourlyLimit()
+    key = ("same error",)
+
+    def rival_thread_sends_nine_later():
+        now[0] += 3000
+        assert all(limit.allow(key) for _ in range(telemetry.MAX_PER_HOUR - 1))
+
+    # The waiting thread must stamp the time it got the lock, not the time it began waiting.
+    limit._lock = _ContendedLock(rival_thread_sends_nine_later)
+    assert limit.allow(key)
+    assert list(limit._sent[key]) == sorted(limit._sent[key])
+
+    # Ten reports went out at t=4000; the 11th within the hour must be refused.
+    now[0] += 601
+    assert not limit.allow(key)
 
 
 def test_active_rate_limit_keys_are_bounded(monkeypatch):
