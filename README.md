@@ -250,6 +250,31 @@ docker run -d --name mcp-mail-info --env-file .env \
   -v /srv/mail-info:/data -p 8000:8000 mcp-mail
 ```
 
+### Rollback
+
+The image is built on `python:3.15-alpine`. To roll back the Alpine switch
+(PR #34, commit `02121a7`), use one of these:
+
+1. **Previous image.** Run the previously deployed image tag or digest again
+   (`docker run ... mcp-mail:<previous-tag>` or `...@sha256:<previous-digest>`).
+   No rebuild is needed, so keep the old tag until the new image has proven itself.
+2. **Complete previous Dockerfile.** Restore the whole file from the parent of
+   the Alpine commit and rebuild:
+
+   ```bash
+   git checkout 867c12f -- Dockerfile
+   docker build -t mcp-mail .
+   ```
+
+   `git revert 02121a7` also works. It restores the Dockerfile together with the
+   other files that commit changed.
+
+Changing only the `FROM` line is not a valid rollback. The Dockerfile also
+uses Alpine-only commands (`addgroup -S` / `adduser -S`, `/sbin/nologin`), which
+do not exist on the Debian image, so the build fails. The Alpine image is
+musl-based, the Debian one glibc-based, so the file has to be restored as a
+whole.
+
 ### 4. Add the connector
 
 - **Claude Code** — `claude mcp add --transport http mail-info <BASE_URL>/mcp`

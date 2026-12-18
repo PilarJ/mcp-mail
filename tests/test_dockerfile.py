@@ -25,3 +25,27 @@ def test_user_created_with_alpine_tools() -> None:
     assert "groupadd" not in DOCKERFILE and "useradd" not in DOCKERFILE
     assert "addgroup -S -g 10001 app" in DOCKERFILE
     assert "adduser -S -u 10001 -G app -H -s /sbin/nologin app" in DOCKERFILE
+
+
+README = (Path(__file__).resolve().parent.parent / "README.md").read_text()
+
+
+def _rollback_section() -> str:
+    marker = "### Rollback"
+    assert marker in README, "README needs a '### Rollback' section"
+    section = README.split(marker, 1)[1]
+    return section.split("\n#", 1)[0]
+
+
+def test_readme_rollback_names_both_valid_options() -> None:
+    section = _rollback_section().lower()
+    assert "previous image" in section
+    assert "complete previous dockerfile" in section
+    assert "867c12f" in section  # parent of the Alpine switch (PR #34)
+
+
+def test_readme_rollback_rejects_from_line_only() -> None:
+    section = _rollback_section().lower()
+    assert "only the `from` line" in section
+    assert "not a valid rollback" in section
+    assert "addgroup" in section and "glibc" in section
