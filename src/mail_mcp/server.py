@@ -9,7 +9,7 @@ from fastmcp.server.auth.providers.github import GitHubProvider
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, Response
 
-from . import approval, health, tools
+from . import approval, health, telemetry, tools
 from .auth import GitHubAllowlistMiddleware
 from .settings import Settings, load_settings
 
@@ -84,6 +84,7 @@ def main() -> None:
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
     settings = load_settings()
+    telemetry.init(settings)
 
     if not settings.allowed_github_logins:
         raise SystemExit(

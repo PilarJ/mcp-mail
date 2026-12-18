@@ -1,0 +1,12 @@
+# Test-only image for the authenticated HTTP proof (scripts/check-http-auth.sh).
+# Built FROM the production image and adds only the mock GitHub, the launcher
+# and the probe. Nothing here ever goes into the production image.
+#   docker build -f Dockerfile.test --build-arg BASE_IMAGE=mcp-mail:ci-sentry -t mcp-mail:ci-http-auth .
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+
+COPY scripts/mock_github.py scripts/ci_server.py scripts/probe_http_auth.py /ci/
+
+# Same non-root user as production (USER app, UID/GID 10001 from the base image).
+USER app
+CMD ["python", "/ci/ci_server.py"]
