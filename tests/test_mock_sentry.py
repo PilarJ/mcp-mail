@@ -32,3 +32,35 @@ def test_stores_decompressed_and_raw_body(tmp_path: Path) -> None:
     finally:
         process.terminate()
         process.wait(timeout=5)
+
+
+def test_port_file_is_never_seen_partial(tmp_path: Path) -> None:
+    """A reader polling `port` while the mock starts sees either no file or the whole port."""
+    process = subprocess.Popen([sys.executable, str(SCRIPT), str(tmp_path)])
+    seen: set[str] = set()
+    try:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                seen.add((tmp_path / "port").read_text())
+            except FileNotFoundError:
+                continue
+            if len(seen) and next(iter(seen)):
+                break
+        port = (tmp_path / "port").read_text()
+        # Read again after startup: every reading is the same complete number.
+        seen.add(port)
+        assert seen == {port}
+        assert port.isdigit() and 0 < int(port) < 65536
+        assert not (tmp_path / "port.tmp").exists()
+    finally:
+        process.terminate()
+        process.wait(timeout=5)
+
+
+def test_port_is_written_through_a_temporary_file_and_replaced(tmp_path: Path) -> None:
+    """The write must not touch `port` itself: rename of a finished temp file only."""
+    source = SCRIPT.read_text()
+    assert "temporary.replace(port_file)" in source
+    assert 'write_text(str(server.server_address[1]))' in source
+    assert '(directory / "port").write_text' not in source

@@ -41,5 +41,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 server = HTTPServer(("127.0.0.1", 0), Handler)
-(directory / "port").write_text(str(server.server_address[1]))
+# Written atomically: a reader polling for the file must never see a partial port.
+port_file = directory / "port"
+temporary = directory / "port.tmp"
+temporary.write_text(str(server.server_address[1]))
+temporary.replace(port_file)
 server.serve_forever()

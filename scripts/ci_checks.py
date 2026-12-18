@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Decides pass or fail for the three Sentry checks of the CI image.
+"""Decides pass or fail for the Sentry checks and the authenticated HTTP proof of the CI image.
 
 The shell scripts only collect facts (image environment, files stored by the
 mock Sentry, the probe's JSON); this file judges them, so tests/test_ci_checks.py
@@ -8,6 +8,7 @@ can feed it wrong facts and see a non-zero exit code.
   ci_checks.py release --sha SHA --image-env VALUE --app-release VALUE
   ci_checks.py event DIR --sha SHA --environment ENV --forbid TEXT [--forbid TEXT ...]
   ci_checks.py mcp < probe.json
+  ci_checks.py httpauth < probe_http_auth.json
 """
 
 from __future__ import annotations
@@ -119,6 +120,66 @@ def check_mcp(result: dict) -> None:
     print(f"OK: tools/list -> {len(names)} tools: {', '.join(names)}")
 
 
+REFUSAL_CASES = ("no_token", "garbage_token", "tampered_token", "upstream_rejected")
+METHODS = ("initialize", "tools_list")
+
+
+def check_http_auth(result: dict) -> None:
+    """Authenticated HTTP proof: facts from probe_http_auth.py, run against the test image."""
+    for error in result.get("errors") or []:
+        fail(error)
+
+    sentry = result.get("sentry") or {}
+    if sentry.get("reachable") is not False:
+        fail(f"Sentry must be unreachable for this proof, probe says reachable={sentry.get('reachable')!r}")
+
+    authenticated = result.get("authenticated") or {}
+    for method in METHODS:
+        answer = authenticated.get(method) or {}
+        if answer.get("status") != 200:
+            fail(f"authenticated {method} answered {answer.get('status')!r}, expected 200")
+        if answer.get("error"):
+            fail(f"authenticated {method} answered 200 with a JSON-RPC error: {answer['error']!r}")
+        if answer.get("seconds", MAX_SECONDS) >= MAX_SECONDS:
+            fail(f"authenticated {method} took too long")
+    server_name = (authenticated.get("initialize") or {}).get("server_name")
+    if not server_name:
+        fail("authenticated initialize returned no server name")
+    names = (authenticated.get("tools_list") or {}).get("tools")
+    if not isinstance(names, list) or not names or not all(isinstance(n, str) and n for n in names):
+        fail("authenticated tools/list returned no tools")
+
+    refused = result.get("refused") or {}
+    for case in REFUSAL_CASES:
+        for method in METHODS:
+            answer = (refused.get(case) or {}).get(method)
+            if not answer:
+                fail(f"no result for {method} with {case}")
+            allowed = (401,) if case == "no_token" else (401, 403)
+            if answer.get("status") not in allowed:
+                fail(f"{method} with {case} answered {answer.get('status')!r}, expected {allowed}")
+            if answer.get("seconds", MAX_SECONDS) >= MAX_SECONDS:
+                fail(f"{method} with {case} took too long to refuse")
+            if case == "no_token" and "bearer" not in answer.get("www_authenticate", "").lower():
+                fail(f"401 for {method} without token carries no WWW-Authenticate: Bearer header")
+
+    # The mock GitHub must have been asked: proves the server's real verifier ran
+    # (accepted the good token, rejected the one the mock refuses), not a bypass.
+    mock = result.get("mock_github") or {}
+    if not mock.get("accepted"):
+        fail("mock GitHub never accepted a token: the server did not verify through it")
+    if not mock.get("rejected"):
+        fail("mock GitHub never rejected a token: the refusal did not come from the verifier")
+
+    print(f"OK: Sentry unreachable ({sentry.get('host')}:{sentry.get('port')})")
+    print(f"OK: authenticated initialize over HTTP -> 200, server {server_name}")
+    print(f"OK: authenticated tools/list over HTTP -> 200, {len(names)} tools: {', '.join(names)}")
+    for case in REFUSAL_CASES:
+        statuses = {m: refused[case][m]["status"] for m in METHODS}
+        print(f"OK: {case}: initialize -> {statuses['initialize']}, tools/list -> {statuses['tools_list']}")
+    print(f"OK: mock GitHub verified {mock['accepted']} request(s) and rejected {mock['rejected']}")
+
+
 def main(argv: list[str]) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -132,12 +193,18 @@ def main(argv: list[str]) -> None:
     event.add_argument("--environment", required=True)
     event.add_argument("--forbid", action="append", default=[])
     commands.add_parser("mcp")
+    commands.add_parser("httpauth")
     args = parser.parse_args(argv)
 
     if args.command == "release":
         check_release(args.sha, args.image_env, args.app_release)
     elif args.command == "event":
         check_event(args.directory, args.sha, args.environment, args.forbid)
+    elif args.command == "httpauth":
+        try:
+            check_http_auth(json.loads(sys.stdin.read()))
+        except json.JSONDecodeError:
+            fail("the probe printed no JSON result")
     else:
         try:
             check_mcp(json.loads(sys.stdin.read()))

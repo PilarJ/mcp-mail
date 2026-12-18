@@ -188,3 +188,133 @@ def test_failing_mcp_answer_fails(change: dict) -> None:
 
 def test_closed_container_without_output_fails() -> None:
     assert run("mcp", stdin="").returncode != 0
+
+
+# --- Authenticated HTTP proof (probe_http_auth.py -> ci_checks.py httpauth) ---
+
+REFUSAL_CASES = ["no_token", "garbage_token", "tampered_token", "upstream_rejected"]
+METHODS = ["initialize", "tools_list"]
+
+
+def refusal(status: int = 401, seconds: float = 0.02) -> dict:
+    return {"status": status, "www_authenticate": 'Bearer realm="x"', "seconds": seconds, "body": "{}"}
+
+
+def good_http_auth() -> dict:
+    return {
+        "errors": [],
+        "sentry": {"host": "127.0.0.1", "port": 9, "reachable": False},
+        "mock_github": {"accepted": 4, "rejected": 2},
+        "authenticated": {
+            "initialize": {"status": 200, "seconds": 0.1, "error": None, "server_name": "mail-x"},
+            "tools_list": {"status": 200, "seconds": 0.1, "error": None, "tools": ["mail_list", "mail_send"]},
+        },
+        "refused": {case: {method: refusal() for method in METHODS} for case in REFUSAL_CASES},
+    }
+
+
+def run_http_auth(result: dict) -> subprocess.CompletedProcess:
+    return run("httpauth", stdin=json.dumps(result))
+
+
+def test_good_http_auth_passes() -> None:
+    assert run_http_auth(good_http_auth()).returncode == 0
+
+
+def changed(**path_values) -> dict:
+    """good_http_auth() with dotted paths replaced, e.g. changed(**{"authenticated.initialize.status": 500})."""
+    result = good_http_auth()
+    for path, value in path_values.items():
+        *parents, last = path.split(".")
+        node = result
+        for key in parents:
+            node = node[key]
+        node[last] = value
+    return result
+
+
+@pytest.mark.parametrize("method", METHODS)
+def test_server_answering_without_a_token_fails(method: str) -> None:
+    ok = {"status": 200, "www_authenticate": "", "seconds": 0.02, "body": '{"result": {}}'}
+    assert run_http_auth(changed(**{f"refused.no_token.{method}": ok})).returncode != 0
+
+
+@pytest.mark.parametrize("case", ["garbage_token", "tampered_token", "upstream_rejected"])
+@pytest.mark.parametrize("method", METHODS)
+def test_server_accepting_a_wrong_token_fails(case: str, method: str) -> None:
+    ok = {"status": 200, "www_authenticate": "", "seconds": 0.02, "body": '{"result": {}}'}
+    assert run_http_auth(changed(**{f"refused.{case}.{method}": ok})).returncode != 0
+
+
+@pytest.mark.parametrize("case", REFUSAL_CASES)
+def test_refusal_that_hangs_fails(case: str) -> None:
+    assert run_http_auth(changed(**{f"refused.{case}.initialize": refusal(seconds=30)})).returncode != 0
+
+
+def test_no_token_401_without_bearer_challenge_fails() -> None:
+    bare = {"status": 401, "www_authenticate": "", "seconds": 0.02, "body": ""}
+    assert run_http_auth(changed(**{"refused.no_token.initialize": bare})).returncode != 0
+
+
+def test_wrong_token_refused_with_403_passes() -> None:
+    assert run_http_auth(changed(**{"refused.tampered_token.tools_list": refusal(status=403)})).returncode == 0
+
+
+def test_wrong_token_refused_with_500_fails() -> None:
+    assert run_http_auth(changed(**{"refused.tampered_token.tools_list": refusal(status=500)})).returncode != 0
+
+
+def test_mock_github_never_asked_fails() -> None:
+    # The server answered, but not through the verifier: the proof proves nothing.
+    assert run_http_auth(changed(**{"mock_github.accepted": 0})).returncode != 0
+
+
+def test_mock_github_down_fails() -> None:
+    result = changed(**{"errors": ["mock GitHub did not answer"], "mock_github": {}})
+    assert run_http_auth(result).returncode != 0
+
+
+def test_rejected_token_never_reached_mock_fails() -> None:
+    assert run_http_auth(changed(**{"mock_github.rejected": 0})).returncode != 0
+
+
+@pytest.mark.parametrize(
+    "path,value",
+    [
+        ("authenticated.initialize.status", 401),
+        ("authenticated.initialize.error", {"code": -32600, "message": "bad"}),
+        ("authenticated.initialize.server_name", ""),
+        ("authenticated.initialize.seconds", 30),
+        ("authenticated.tools_list.status", 401),
+        ("authenticated.tools_list.error", {"code": -32603, "message": "boom"}),
+        ("authenticated.tools_list.tools", []),
+        ("authenticated.tools_list.tools", None),
+        ("authenticated.tools_list.tools", ["", "x"]),
+    ],
+    ids=["init 401", "init 200 with error body", "init no server name", "init slow",
+         "list 401", "list 200 with error body", "list empty", "list null", "list blank name"],
+)
+def test_failing_authenticated_answer_fails(path: str, value) -> None:
+    assert run_http_auth(changed(**{path: value})).returncode != 0
+
+
+def test_sentry_reachable_fails() -> None:
+    assert run_http_auth(changed(**{"sentry.reachable": True})).returncode != 0
+
+
+def test_sentry_state_unknown_fails() -> None:
+    assert run_http_auth(changed(**{"sentry": {}})).returncode != 0
+
+
+def test_probe_error_fails() -> None:
+    assert run_http_auth(changed(**{"errors": ["boom"]})).returncode != 0
+
+
+def test_http_auth_closed_container_without_output_fails() -> None:
+    assert run("httpauth", stdin="").returncode != 0
+
+
+def test_missing_refusal_case_fails() -> None:
+    result = good_http_auth()
+    del result["refused"]["garbage_token"]
+    assert run_http_auth(result).returncode != 0

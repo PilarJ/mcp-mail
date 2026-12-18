@@ -73,3 +73,27 @@ jobs:
           fi
           cat "$RUNNER_TEMP/mock-sentry.log" || true
           docker image rm mcp-mail:ci-sentry || true
+
+  # Authenticated HTTP proof over the real transport (streamable HTTP on /mcp)
+  # with Sentry down. The test image is the production image plus the mock
+  # GitHub, a launcher and the probe (Dockerfile.test); it runs with
+  # --network none, so nothing but the mock inside it can be reached.
+  http-auth-evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NAME_PREFIX: mcp-mail-ci-${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build production image
+        run: docker build --build-arg GIT_SHA="${{ github.sha }}" -t mcp-mail:ci-http-base .
+      - name: Build test image FROM the production image
+        run: docker build -f Dockerfile.test --build-arg BASE_IMAGE=mcp-mail:ci-http-base -t mcp-mail:ci-http-auth .
+      - name: "Authenticated initialize + tools/list over HTTP, no token / wrong token refused"
+        run: scripts/check-http-auth.sh mcp-mail:ci-http-auth "$NAME_PREFIX-http-auth"
+      - name: Cleanup (exact container name)
+        if: ${{ always() }}
+        run: |
+          docker logs --tail 40 "$NAME_PREFIX-http-auth" || true
+          docker rm -f "$NAME_PREFIX-http-auth" || true
+          docker image rm mcp-mail:ci-http-auth mcp-mail:ci-http-base || true
