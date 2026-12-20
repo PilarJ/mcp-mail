@@ -17,6 +17,8 @@ dependencies = [
     "pypdf>=7.1,<8",
     "pillow>=13,<14",
     "defusedxml>=0.7.1,<0.8",
+    # Opt-in error reporting; see telemetry.py.
+    "sentry-sdk>=3,<4",
 ]
 
 [project.optional-dependencies]

@@ -10,7 +10,7 @@ GitHub OAuth controls who can connect, and server-side recipient rules control w
 | [`src/mail_mcp/`](../src/mail_mcp/) | The installable Python package, including MCP tools, mailbox protocols, configuration and policy. |
 | [`tests/`](../tests/) | Pytest coverage, protocol fakes, shared fixtures and wire-level test support. |
 | [`.github/workflows/`](../.github/workflows/) | The GitHub Actions test workflow for pull requests and pushes to `main`. |
-| [`scripts/`](../scripts/) | Repository checks run by CI, such as the container runtime-user check. |
+| [`scripts/`](../scripts/) | Repository checks run by CI: the container runtime-user check and the three Sentry checks (release SHA, sanitised event, server with Sentry down) with their mock Sentry and `ci_checks.py` verdicts, and the authenticated HTTP proof (mock GitHub, test launcher, probe). [`Dockerfile.test`](../Dockerfile.test) builds the test-only image for that proof. |
 | [`docs/`](.) | Repository navigation and developer reference. The [README](../README.md) covers setup, configuration and tool behavior. |
 
 ## Entry points
@@ -29,6 +29,7 @@ GitHub OAuth controls who can connect, and server-side recipient rules control w
 | Mailbox reads and updates | [`imap.py`](../src/mail_mcp/imap.py) for operations such as list, search, fetch and move. [`bodystructure.py`](../src/mail_mcp/bodystructure.py) handles the server's MIME structure metadata used by summary tools. |
 | Message and attachment output | [`render.py`](../src/mail_mcp/render.py) for message rendering and [`attachments.py`](../src/mail_mcp/attachments.py) for readable attachment extraction. |
 | Sending and transport | [`smtp.py`](../src/mail_mcp/smtp.py) for outbound mail and [`tls.py`](../src/mail_mcp/tls.py) for mail transport TLS. |
+| Error reporting | [`telemetry.py`](../src/mail_mcp/telemetry.py): opt-in Sentry setup, event scrubbing and the hourly limit. Started from `main()` in `server.py`. |
 | Send policy and approvals | [`guard.py`](../src/mail_mcp/guard.py) for outbound policy and [`approval.py`](../src/mail_mcp/approval.py) for the one-time approval path and its persisted state. |
 
 For regressions, look at tests named for the behavior. For example, `test_mark_seen_on_get.py` covers read flags, `test_readable_attachments.py` covers readable attachment output, `test_sent_copy_and_search.py` covers Sent copies and search, and `test_approval.py` covers approvals.
@@ -63,6 +64,16 @@ The last two commands are the ones in [the test workflow](../.github/workflows/t
 DOCKER_CONTEXT=colima-qa docker build -t mcp-mail-codemap-qa .
 DOCKER_CONTEXT=colima-qa scripts/check-image-user.sh mcp-mail-codemap-qa
 ```
+
+A third job, `sentry-evidence`, builds the image with `--build-arg GIT_SHA=<commit>` and runs three checks with synthetic values only (settings in [`ci-dummy.env`](../scripts/ci-dummy.env)):
+
+- [`check-release-sha.sh`](../scripts/check-release-sha.sh): `SENTRY_RELEASE` in the image and the release the application's `telemetry.init` gives the SDK both equal the commit SHA.
+- [`check-sentry-event.sh`](../scripts/check-sentry-event.sh): reports an exception with a synthetic e-mail address and fake password to [`mock_sentry.py`](../scripts/mock_sentry.py) (stdlib server on runner localhost) and asserts one event with the SHA as release, `testing` as environment and none of the synthetic values, no e-mail address and no fields outside the allow-list.
+- [`check-sentry-down.sh`](../scripts/check-sentry-down.sh): the real server container with `SENTRY_DSN` on a closed port answers `GET /health/auth`, refuses unauthenticated `POST /mcp` with 401, and `initialize` plus `tools/list` succeed over fastmcp's in-memory client (not authenticated HTTP, which needs a GitHub token).
+
+A fourth job, `http-auth-evidence`, closes the gap of the last check. [`Dockerfile.test`](../Dockerfile.test) builds `FROM` the production image and adds only [`mock_github.py`](../scripts/mock_github.py), [`ci_server.py`](../scripts/ci_server.py) and [`probe_http_auth.py`](../scripts/probe_http_auth.py); the production image, `src/`, `Dockerfile` and `pyproject.toml` are not changed. The launcher runs the unchanged `mail_mcp.server.main()` but points fastmcp's GitHub token verifier at the mock (any other host fails closed), and mints two FastMCP access tokens from the server's own provider. [`check-http-auth.sh`](../scripts/check-http-auth.sh) runs the container with `--network none` and `SENTRY_DSN` on a closed port, then the probe sends real HTTP to `/mcp`: authenticated `initialize` and `tools/list` must succeed; the same two requests without a token (401), with a garbage token, a tampered token, and a valid token the mock GitHub rejects must be refused within seconds; the mock must have been asked by the verifier. `ci_checks.py httpauth` judges the facts.
+
+[`ci_checks.py`](../scripts/ci_checks.py) decides pass or fail for all four; [`test_ci_checks.py`](../tests/test_ci_checks.py) feeds it a wrong SHA, a leaked e-mail address and failing MCP answers, missing or wrong tokens and expects a non-zero exit (the `pytest` job prints that output). Containers are named `mcp-mail-ci-<run_id>-*` and removed by name in an `always()` step. Run one locally with a `DOCKER_CONTEXT` of your own, for example `scripts/check-release-sha.sh mcp-mail-codemap-qa "$(git rev-parse HEAD)" mcp-mail-ci-local`, after building with the `GIT_SHA` argument.
 
 The pytest suite uses fakes for IMAP, SMTP and DNS, with real TLS over loopback for certificate tests. It needs no Docker service, live mailbox or OAuth credentials.
 
