@@ -250,6 +250,50 @@ docker run -d --name mcp-mail-info --env-file .env \
   -v /srv/mail-info:/data -p 8000:8000 mcp-mail
 ```
 
+### Rollback
+
+The image is built on `python:3.15-alpine`. To roll back the Alpine switch
+(PR #34, commit `02121a7`), use one of these:
+
+1. **Previous image.** Before you build a new image, keep the deployed one under
+   its own tag, because the build moves the `mcp-mail` tag:
+
+   ```bash
+   docker tag mcp-mail mcp-mail:previous
+   ```
+
+   To roll back, remove the running container and start the kept image:
+
+   ```bash
+   docker stop mcp-mail-info
+   docker rm mcp-mail-info
+   docker run -d --name mcp-mail-info --env-file .env \
+     -v /srv/mail-info:/data -p 8000:8000 mcp-mail:previous
+   ```
+
+   A locally built image that was never pushed has no `@sha256:` repo digest. If
+   you did not tag it, look for its image ID in `docker image ls -a` and use the
+   ID in place of `mcp-mail:previous`.
+2. **Complete previous Dockerfile.** Restore the whole file from the parent of
+   the Alpine commit, rebuild and replace the container:
+
+   ```bash
+   git checkout 867c12f -- Dockerfile
+   docker build -t mcp-mail .
+   docker stop mcp-mail-info
+   docker rm mcp-mail-info
+   docker run -d --name mcp-mail-info --env-file .env \
+     -v /srv/mail-info:/data -p 8000:8000 mcp-mail
+   ```
+
+   `tests/test_dockerfile.py` asserts the Alpine image, so it fails after this
+   and has to be adjusted too if you commit the old Dockerfile.
+
+Changing only the `FROM` line is not a valid rollback. The Dockerfile also uses
+the Alpine form of `addgroup -S` / `adduser -S`, which fails on the Debian image,
+so the build breaks. The two images also differ in libc (Alpine uses musl, Debian
+glibc).
+
 ### 4. Add the connector
 
 - **Claude Code** — `claude mcp add --transport http mail-info <BASE_URL>/mcp`

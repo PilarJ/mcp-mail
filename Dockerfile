@@ -1,3 +1,4 @@
+# Rollback = restore the whole Dockerfile, not only this FROM line (see README, Rollback).
 FROM python:3.15-alpine
 
 ENV PYTHONUNBUFFERED=1 \
