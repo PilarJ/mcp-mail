@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import logging
 
+import httpx
 from fastmcp import FastMCP
 from fastmcp.server.auth.providers.github import GitHubProvider
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, Response
 
-from . import approval, health, telemetry, tools
+from . import approval, external_auth, health, telemetry, tools
 from .auth import GitHubAllowlistMiddleware
 from .settings import Settings, load_settings
 
@@ -20,15 +21,22 @@ def _slug(label: str) -> str:
     return "".join(c if c.isalnum() else "-" for c in label.lower()).strip("-")
 
 
-def build_server(settings: Settings) -> FastMCP:
-    auth = GitHubProvider(
-        client_id=settings.github_client_id,
-        client_secret=settings.github_client_secret,
-        base_url=settings.base_url,
-        # Without a stable key, restarting the container invalidates every
-        # token FastMCP has issued and all clients must sign in again.
-        jwt_signing_key=settings.jwt_signing_key,
-    )
+def build_server(settings: Settings, http_client: httpx.AsyncClient | None = None) -> FastMCP:
+    if settings.auth_mode == "external":
+        auth = external_auth.build_auth(
+            settings.auth_issuer, settings.base_url, f"mail-{_slug(settings.mailbox_label)}", http_client
+        )
+        allowlist = external_auth.SubjectAllowlistMiddleware(settings.allowed_subjects)
+    else:
+        auth = GitHubProvider(
+            client_id=settings.github_client_id,
+            client_secret=settings.github_client_secret,
+            base_url=settings.base_url,
+            # Without a stable key, restarting the container invalidates every
+            # token FastMCP has issued and all clients must sign in again.
+            jwt_signing_key=settings.jwt_signing_key,
+        )
+        allowlist = GitHubAllowlistMiddleware(settings.allowed_github_logins)
 
     box = settings.mailbox_label
     approval_note = (
@@ -57,7 +65,7 @@ def build_server(settings: Settings) -> FastMCP:
         ),
         auth=auth,
     )
-    mcp.add_middleware(GitHubAllowlistMiddleware(settings.allowed_github_logins))
+    mcp.add_middleware(allowlist)
 
     tools.register(mcp, settings)
 
@@ -86,7 +94,7 @@ def main() -> None:
     settings = load_settings()
     telemetry.init(settings)
 
-    if not settings.allowed_github_logins:
+    if settings.auth_mode == "proxy" and not settings.allowed_github_logins:
         raise SystemExit(
             "ALLOWED_GITHUB_LOGINS is empty. Set it to the GitHub logins that "
             "may use this server, otherwise the server would deny everyone."
