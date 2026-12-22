@@ -159,6 +159,24 @@ of its own. The app requests the `user` scope — profile read, not repositories
 others if you would rather not use GitHub; swapping is a one-line change in
 `server.py`.
 
+## Shared authorization server (`AUTH_MODE=external`)
+
+By default (`AUTH_MODE=proxy`) this server runs the GitHub login itself and
+needs its own GitHub OAuth app. With `AUTH_MODE=external` it issues no tokens
+and only verifies those of the authorization server at `AUTH_ISSUER`, so one
+login server can cover many MCP servers:
+
+- clients are sent there by `/.well-known/oauth-protected-resource/mcp`;
+- a token must be an RS256 JWT signed by a key from `<AUTH_ISSUER>/jwks.json`,
+  unexpired, with `iss` = `AUTH_ISSUER` and `aud` = `<BASE_URL>/mcp`;
+- its `sub` must be listed in `ALLOWED_SUBJECTS` as `github:<numeric id>`.
+  The number is used because a GitHub login can be renamed and reused. Find it
+  with `curl -s https://api.github.com/users/<login> | jq .id`.
+
+`GITHUB_*` and `ALLOWED_GITHUB_LOGINS` are ignored in this mode. A missing or
+malformed `AUTH_ISSUER` or `ALLOWED_SUBJECTS` stops the server at startup.
+After changing the mode, reconnect the connector in your client.
+
 ## Tools
 
 **Diagnostics** — `mail_status`, `mail_list_allowed_recipients`,
@@ -310,6 +328,9 @@ Note the `/mcp` suffix; the bare domain is not the endpoint.
 | `BASE_URL` | Public URL of this instance, no trailing slash |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | GitHub OAuth app for this instance |
 | `ALLOWED_GITHUB_LOGINS` | Who may connect; empty stops the server |
+| `AUTH_MODE` | `proxy` (default) or `external`, see [Shared authorization server](#shared-authorization-server-auth_modeexternal) |
+| `AUTH_ISSUER` | `external` only: https URL of the authorization server |
+| `ALLOWED_SUBJECTS` | `external` only: comma-separated `github:<numeric id>` entries |
 | `JWT_SIGNING_KEY` | Stable key for client tokens; unset signs everyone out on restart |
 | `IMAP_*` / `SMTP_*` | Mailbox credentials |
 | `HEALTH_TOKEN` | Secret for `GET /health/auth` (see below); unset makes that endpoint answer 503 `auth_error` |
