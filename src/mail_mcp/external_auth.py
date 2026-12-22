@@ -33,7 +33,7 @@ def parse_subjects(raw: str) -> frozenset[str]:
 
 
 class SharedIssuerVerifier(JWTVerifier):
-    """JWTVerifier that also requires `exp`, which FastMCP treats as optional."""
+    """JWTVerifier that also requires `exp` and records whose token it is."""
 
     async def load_access_token(self, token: str) -> AccessToken | None:
         access = await super().load_access_token(token)
@@ -42,7 +42,8 @@ class SharedIssuerVerifier(JWTVerifier):
         if type((access.claims or {}).get("exp")) not in (int, float):
             logger.warning("Rejected token without exp")
             return None
-        return access
+        # The MCP SDK ties a session to its owner by this field; FastMCP leaves it empty.
+        return access.model_copy(update={"subject": access.claims.get("sub")})
 
 
 def build_auth(

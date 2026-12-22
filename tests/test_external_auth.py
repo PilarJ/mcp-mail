@@ -99,6 +99,19 @@ def test_other_account_is_refused(client, bad):
     assert '"error"' in response.text and "serverInfo" not in response.text
 
 
+def test_session_belongs_to_the_account_that_opened_it(client):
+    session = initialize(client, token(client_id="shared")).headers["mcp-session-id"]
+
+    def end_session(sub):
+        return client.delete("/mcp", headers={
+            "Authorization": f"Bearer {token(client_id='shared', sub=sub)}",
+            "Accept": "application/json, text/event-stream", "Mcp-Session-Id": session,
+        }).status_code
+
+    assert end_session("github:2002") == 404
+    assert end_session("github:1001") == 200
+
+
 def test_without_token_the_client_is_sent_to_the_shared_server(client):
     response = initialize(client)
     assert response.status_code == 401
