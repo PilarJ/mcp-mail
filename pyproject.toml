@@ -8,7 +8,7 @@ license = { text = "MIT" }
 dependencies = [
     # 3.4.9 is the first release that limits JWKS refreshes; before it, every
     # token with an unknown key ID forced a request to the authorization server.
-    "fastmcp>=3.4.9,<4",
+    "fastmcp>=4.2.12,<5",
     "imap-tools>=1.14.0,<2",
     "anyio>=4.0",
     "pydantic>=2.10.5",
